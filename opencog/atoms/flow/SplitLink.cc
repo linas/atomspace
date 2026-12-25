@@ -24,6 +24,7 @@
 #include <opencog/atomspace/AtomSpace.h>
 #include <opencog/atoms/value/LinkValue.h>
 #include <opencog/atoms/value/StringValue.h>
+#include <opencog/atoms/core/NumberNode.h>
 #include <opencog/atoms/value/ValueFactory.h>
 
 #include "SplitLink.h"
@@ -161,6 +162,49 @@ const std::vector<std::string>& SplitLink::resolve_delims(AtomSpace* as, bool si
 	return runtime_delims;
 }
 
+/// Resolve the directive-list argument into the flat sequence of Keep
+/// counts.  A KeepNode holding a vector of counts contributes one entry
+/// per element, in order.  A static list is used as-is; an executable
+/// one is run now, since each execution may produce a different list.
+/// Only Keep directives are supported so far.
+std::vector<double> SplitLink::resolve_dirs(AtomSpace* as, bool silent) const
+{
+	std::vector<double> counts;
+
+	if (nullptr == _hdirs) return counts;
+
+	// The directive list is a static ListLink, or an executable that
+	// produces one.
+	Handle dirs = _hdirs;
+	if (dirs->is_executable())
+	{
+		ValuePtr vp = dirs->execute(as, silent);
+		if (nullptr == vp or not vp->is_atom())
+			throw RuntimeException(TRACE_INFO,
+				"SplitLink: the directive list must produce an Atom");
+		dirs = HandleCast(vp);
+	}
+
+	if (not nameserver().isA(dirs->get_type(), LIST_LINK))
+		throw InvalidParamException(TRACE_INFO,
+			"SplitLink: the directive list must be a ListLink, got %s",
+			dirs->to_string().c_str());
+
+	for (const Handle& dir : dirs->getOutgoingSet())
+	{
+		if (not nameserver().isA(dir->get_type(), KEEP_NODE))
+			throw RuntimeException(TRACE_INFO,
+				"SplitLink: only Keep directives are supported so far, "
+				"got %s",
+				dir->to_string().c_str());
+
+		const std::vector<double> cc = NumberNode::to_vector(dir->get_name());
+		counts.insert(counts.end(), cc.begin(), cc.end());
+	}
+
+	return counts;
+}
+
 // ---------------------------------------------------------------
 
 /// Split one string on any of the delimiters, returning the parts.
@@ -207,6 +251,80 @@ std::vector<std::string> SplitLink::split_on(const std::string& text,
 	return parts;
 }
 
+/// Split one string under the directive list, returning the parts.
+/// Each Keep count claims a part: a positive n claims n delimiters (or
+/// all that remain), and the part ends right after the last of them;
+/// a zero count claims no delimiters, so the part is the next run of
+/// text.  Any text left over after the directives is the trailing part.
+/// Empty spans are not emitted.
+std::vector<std::string> SplitLink::directive_split(
+	const std::string& text,
+	const std::vector<std::string>& delims,
+	const std::vector<double>& counts) const
+{
+	// Locate the delimiters, in order, non-overlapping, longest-match,
+	// the same scan that split_on performs.
+	std::vector<std::pair<size_t, size_t>> dpos;
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t best = std::string::npos;
+		size_t best_len = 0;
+		for (const std::string& delim : delims)
+		{
+			if (delim.empty()) continue;
+			size_t at = text.find(delim, pos);
+			if (std::string::npos == at) continue;
+			if (std::string::npos == best or at < best or
+				(at == best and best_len < delim.size()))
+			{
+				best = at;
+				best_len = delim.size();
+			}
+		}
+		if (std::string::npos == best) break;
+		dpos.emplace_back(best, best_len);
+		pos = best + best_len;
+	}
+
+	std::vector<std::string> parts;
+	size_t cursor = 0;
+	size_t di = 0;
+
+	for (double count : counts)
+	{
+		size_t span_end;
+		if (0.0 == count)
+		{
+			// A zero count claims no delimiters: the part is the text
+			// run up to the next delimiter.
+			span_end = (di < dpos.size()) ? dpos[di].first : text.size();
+		}
+		else
+		{
+			// Claim the next delimiters, or all that remain.
+			size_t avail = dpos.size() - di;
+			size_t take;
+			if (count < 0.0) take = avail;
+			else take = (static_cast<size_t>(count) < avail) ?
+				static_cast<size_t>(count) : avail;
+			span_end = (0 == take) ? cursor :
+				dpos[di + take - 1].first + dpos[di + take - 1].second;
+			di += take;
+		}
+
+		if (span_end > cursor)
+			parts.emplace_back(text.substr(cursor, span_end - cursor));
+		cursor = span_end;
+	}
+
+	// Whatever the directives did not claim is the trailing part.
+	if (cursor < text.size())
+		parts.emplace_back(text.substr(cursor));
+
+	return parts;
+}
+
 // ---------------------------------------------------------------
 
 ValuePtr SplitLink::rewrap_h(AtomSpace* as, const Handle& base)
@@ -218,10 +336,17 @@ ValuePtr SplitLink::rewrap_h(AtomSpace* as, const Handle& base)
 
 	const std::vector<std::string>& delims = resolve_delims(as, true);
 
+	std::vector<double> dir_counts;
+	if (nullptr != _hdirs) dir_counts = resolve_dirs(as, true);
+
 	Type ntype = base->get_type();
 	HandleSeq hsq;
 
-	for (const std::string& part : split_on(base->get_name(), delims))
+	std::vector<std::string> parts = dir_counts.empty()
+		? split_on(base->get_name(), delims)
+		: directive_split(base->get_name(), delims, dir_counts);
+
+	for (const std::string& part : parts)
 		hsq.emplace_back(as->add_node(ntype, std::string(part)));
 
 	if (_out_is_link)
@@ -253,6 +378,9 @@ ValuePtr SplitLink::rewrap_v(AtomSpace* as, const ValuePtr& vp)
 
 	const std::vector<std::string>& delims = resolve_delims(as, true);
 
+	std::vector<double> dir_counts;
+	if (nullptr != _hdirs) dir_counts = resolve_dirs(as, true);
+
 	// StringValues hold vectors of strings.  Batch splitting: each
 	// component of the input is split independently.
 	StringValuePtr svp(StringValueCast(vp));
@@ -260,7 +388,12 @@ ValuePtr SplitLink::rewrap_v(AtomSpace* as, const ValuePtr& vp)
 
 	ValueSeq vsq;
 	for (const std::string& comp : comps)
-		vsq.push_back(createStringValue(split_on(comp, delims)));
+	{
+		std::vector<std::string> parts = dir_counts.empty()
+			? split_on(comp, delims)
+			: directive_split(comp, delims, dir_counts);
+		vsq.push_back(createStringValue(parts));
+	}
 
 	// A single input component is a scalar split: return the bare
 	// StringValue of the parts, with no LinkValue wrapper.  Several

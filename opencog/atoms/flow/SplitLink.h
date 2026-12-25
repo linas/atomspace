@@ -60,6 +60,15 @@ protected:
 	/// Resolve the delimiter argument into the list of delimiters.
 	const std::vector<std::string>& resolve_delims(AtomSpace*, bool=true) const;
 
+	/// Resolve the directive-list argument into the flat sequence of
+	/// Keep counts.  A KeepNode holding a vector contributes one count
+	/// per element.
+	std::vector<double> resolve_dirs(AtomSpace*, bool=true) const;
+
+	/// Split one string under the directive list, returning the parts.
+	std::vector<std::string> directive_split(const std::string&,
+		const std::vector<std::string>&, const std::vector<double>&) const;
+
 public:
 	SplitLink(HandleSeq&&, Type = SPLIT_LINK);
 	SplitLink(const SplitLink&) = delete;
