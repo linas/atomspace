@@ -53,6 +53,28 @@ static std::vector<std::string> unpack_delims(const Handle& delim)
 	return delims;
 }
 
+/// Confirm that a static directive list is a ListLink whose members are
+/// KeepNode, ConsumeNode, or IntervalLink.  Throws otherwise.
+static void check_directive_list(const Handle& dirs)
+{
+	if (not nameserver().isA(dirs->get_type(), LIST_LINK))
+		throw InvalidParamException(TRACE_INFO,
+			"SplitLink: the directive list must be a ListLink, got %s",
+			dirs->to_string().c_str());
+
+	for (const Handle& dir : dirs->getOutgoingSet())
+	{
+		const Type dt = dir->get_type();
+		if (not (nameserver().isA(dt, KEEP_NODE) or
+		         nameserver().isA(dt, CONSUME_NODE) or
+		         nameserver().isA(dt, INTERVAL_LINK)))
+			throw InvalidParamException(TRACE_INFO,
+				"SplitLink: directives must be KeepNode, ConsumeNode, "
+				"or IntervalLink, got %s",
+				dir->to_string().c_str());
+	}
+}
+
 SplitLink::SplitLink(HandleSeq&& oset, Type t)
 	: CollectionOfLink(std::move(oset), t)
 {
@@ -65,32 +87,35 @@ SplitLink::SplitLink(HandleSeq&& oset, Type t)
 
 	// The base class's check_typespec() has inspected a leading
 	// TypeNode and set _have_typespec and _out_type. Check SplitLink's
-	// own argument count, and record whether a delimiter is present.
+	// own argument count, and record the delimiter and directive list.
 	const size_t nargs = _outgoing.size();
 	if (_have_typespec)
 	{
-		// (Split (Type T) X) or (Split (Type T) X delim)
-		if (3 == nargs) _hdelim = _outgoing[2];
+		// (Split (Type T) X) or (Split (Type T) X delim) or
+		// (Split (Type T) X delim dirs)
+		if (3 <= nargs) _hdelim = _outgoing[2];
+		if (4 == nargs) _hdirs = _outgoing[3];
 	}
 	else
 	{
-		// (Split X) or (Split X delim)
+		// (Split X) or (Split X delim) or (Split X delim dirs)
 		_out_type = LINK_VALUE;
 		_out_is_link = false;
 
-		if (2 == nargs) _hdelim = _outgoing[1];
+		if (2 <= nargs) _hdelim = _outgoing[1];
+		if (3 == nargs) _hdirs = _outgoing[2];
 	}
 
-	if (3 < nargs)
+	if (4 < nargs)
 		throw InvalidParamException(TRACE_INFO,
 			"Unexpected arguments; got %s",
 			to_string().c_str());
 
-	// If the delimiter is a non-executable Atom, unpack it now: the
-	// delimiter list is fixed, so it need not be unpacked again on
-	// every execution.  An executable delimiter is resolved at run time.
 	if (nullptr != _hdelim and not _hdelim->is_executable())
 		_delims = unpack_delims(_hdelim);
+
+	if (nullptr != _hdirs and not _hdirs->is_executable())
+		check_directive_list(_hdirs);
 }
 
 // ---------------------------------------------------------------

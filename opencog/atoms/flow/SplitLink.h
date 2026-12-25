@@ -46,6 +46,9 @@ protected:
 	Handle _hdelim;
 	// Delimiters unpacked from a non-executable _hdelim at construction.
 	std::vector<std::string> _delims;
+	// The directive-list argument: a ListLink of KeepNode, ConsumeNode
+	// and IntervalLink, or an executable producing such a list.
+	Handle _hdirs;
 
 	virtual ValuePtr rewrap_h(AtomSpace*, const Handle&);
 	virtual ValuePtr rewrap_v(AtomSpace*, const ValuePtr&);
