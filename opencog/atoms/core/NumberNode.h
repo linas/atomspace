@@ -100,6 +100,12 @@ public:
 	const std::vector<double>& value(void) const { return _value; }
 	double get_value(void) const { return _value[0]; }
 
+	// Return this NumberNode itself when executed; this undoes the
+	// Node::execute() behavior of returning a StringValue of the name.
+	virtual ValuePtr execute(AtomSpace*, bool silent=false) override {
+		return std::dynamic_pointer_cast<Atom>(shared_from_this());
+	}
+
 	static Handle factory(const Handle&);
 };
 

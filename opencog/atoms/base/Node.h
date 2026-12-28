@@ -28,6 +28,7 @@
 
 #include <opencog/atoms/base/Atom.h>
 #include <opencog/atoms/base/ClassServer.h>
+#include <opencog/atoms/value/StringValue.h>
 
 namespace opencog
 {
@@ -74,6 +75,17 @@ public:
      * @return The name of the node.
      */
     virtual const std::string& get_name() const { return _name; }
+
+    /**
+     * Execute this node, returning its name as a StringValue.
+     * VariableNode is exempted: it returns itself instead.
+     */
+    virtual ValuePtr execute(AtomSpace*, bool silent=false) override {
+        if (get_type() == VARIABLE_NODE) {
+            return std::dynamic_pointer_cast<Atom>(shared_from_this());
+        }
+        return createStringValue(get_name());
+    }
 
     virtual size_t size() const { return 1; }
 
